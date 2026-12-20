@@ -23,9 +23,12 @@ from .summary import ai_summary, get_key, local_summary, set_key
 ASSETS = (Path(getattr(sys, "_MEIPASS", "")) / "assets") if getattr(sys, "frozen", False) \
     else Path(__file__).resolve().parent.parent / "assets"
 
-# Palette: warm paper, near-black ink, one navy accent, and green/red only for prices.
-PAPER, CARD, LINE, INK, MUTED = "#f7f5f0", "#ffffff", "#e4e1d8", "#111418", "#6b6f76"
-ACCENT, UP, DOWN, AMBER = "#1f3a5f", "#0f7b4f", "#b42318", "#b7791f"
+# Palette (matches the icon): warm paper, deep teal, a gold highlight, and green/red only for prices.
+PAPER, CARD, LINE, INK, MUTED = "#f5f1e8", "#fffdf9", "#e6e0d3", "#14201e", "#67706d"
+ACCENT, ACCENT_DARK, GOLD = "#145a50", "#0b2f2a", "#c9962f"
+UP, DOWN, AMBER = "#127a55", "#b3261e", "#b7791f"
+UP_ON_DARK, DOWN_ON_DARK, CREAM = "#8fe0b5", "#f4a097", "#f4ecd8"
+MAX_WIDTH = 1240          # the dashboard stays in a readable column on wide or full screens
 SANS, MONO, SERIF = "IBM Plex Sans", "IBM Plex Mono", "Instrument Serif"
 
 
@@ -34,19 +37,22 @@ def qss(scale: float = 1.0) -> str:
     return f"""
 * {{ font-family: '{SANS}', 'Segoe UI', Arial, sans-serif; color: {INK}; font-size: {z(14)}; }}
 QMainWindow, QWidget#root, QScrollArea, QWidget#scroll {{ background: {PAPER}; border: none; }}
-QFrame#card {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 10px; }}
+QFrame#card {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 12px; }}
 QLabel#muted {{ color: {MUTED}; font-size: {z(12)}; }}
-QLabel#eyebrow {{ color: {MUTED}; font-family: '{MONO}'; font-size: {z(11)}; letter-spacing: 1px; }}
+QLabel#eyebrow {{ color: {ACCENT}; font-family: '{MONO}'; font-size: {z(11)}; letter-spacing: 1.5px; }}
 QLabel#display {{ font-family: '{SERIF}'; font-size: {z(40)}; }}
 QLabel#h2 {{ font-size: {z(15)}; font-weight: 600; }}
 QLabel#num {{ font-family: '{MONO}'; font-weight: 500; }}
 QLabel#body {{ font-size: {z(15)}; line-height: 160%; }}
 QPushButton {{ background: transparent; border: 1px solid {LINE}; border-radius: 6px; padding: 6px 12px; }}
 QPushButton:hover {{ border-color: {INK}; }}
-QPushButton:checked {{ background: {INK}; color: {PAPER}; border-color: {INK}; }}
-QPushButton#primary {{ background: {INK}; color: {PAPER}; border: none; font-weight: 600; padding: 12px 22px;
+QPushButton:checked {{ background: {ACCENT}; color: {CREAM}; border-color: {ACCENT}; }}
+QPushButton#primary {{ background: {ACCENT}; color: {CREAM}; border: none; font-weight: 600; padding: 12px 22px;
                        font-size: {z(15)}; border-radius: 6px; }}
-QPushButton#primary:hover {{ background: {ACCENT}; }}
+QPushButton#primary:hover {{ background: {ACCENT_DARK}; }}
+QFrame#mood {{ border: none; border-radius: 12px;
+               background: qlineargradient(x1:0, y1:0, x2:0.4, y2:1, stop:0 {ACCENT}, stop:1 {ACCENT_DARK}); }}
+QFrame#mood QLabel {{ color: {CREAM}; background: transparent; }}
 QPushButton#primary:disabled {{ background: {MUTED}; }}
 QPushButton#light {{ background: {PAPER}; color: {INK}; border: none; font-weight: 600; padding: 12px 22px;
                      font-size: {z(15)}; border-radius: 6px; }}
@@ -213,16 +219,16 @@ class Gauge(QWidget):
         p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(2, 9, self.width() - 4, 4)
         g = QLinearGradient(r.topLeft(), r.topRight())
-        g.setColorAt(0, QColor(DOWN)); g.setColorAt(0.5, QColor("#d6d2c8")); g.setColorAt(1, QColor(UP))
+        g.setColorAt(0, QColor(DOWN_ON_DARK)); g.setColorAt(0.5, QColor("#5f8a80")); g.setColorAt(1, QColor(UP_ON_DARK))
         path = QPainterPath(); path.addRoundedRect(r, 2, 2); p.fillPath(path, g)
         x = r.left() + r.width() * self.value / 100
-        p.setPen(Qt.NoPen); p.setBrush(QColor(INK)); p.drawEllipse(QPointF(x, 11), 6, 6)
-        p.setBrush(QColor(CARD)); p.drawEllipse(QPointF(x, 11), 2.5, 2.5)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(GOLD)); p.drawEllipse(QPointF(x, 11), 7, 7)
+        p.setBrush(QColor(ACCENT_DARK)); p.drawEllipse(QPointF(x, 11), 2.5, 2.5)
 
 
 class Spark(QWidget):
     def __init__(self, data, up):
-        super().__init__(); self.data, self.up = data, up; self.setFixedHeight(30)
+        super().__init__(); self.data, self.up = data, up; self.setFixedHeight(40)
 
     def paintEvent(self, _):
         if len(self.data) < 2:
@@ -392,7 +398,7 @@ class MainWindow(QMainWindow):
         self._threads = []
 
         root = QWidget(objectName="root"); self.setCentralWidget(root)
-        self.outer = QVBoxLayout(root); self.outer.setContentsMargins(32, 18, 32, 16); self.outer.setSpacing(14)
+        self.outer = QVBoxLayout(root); self.outer.setContentsMargins(40, 22, 40, 16); self.outer.setSpacing(18)
         self.outer.addLayout(self._header())
         self.body = QScrollArea(); self.body.setWidgetResizable(True); self.body.setFrameShape(QFrame.NoFrame)
         self.outer.addWidget(self.body, 1)
@@ -403,7 +409,11 @@ class MainWindow(QMainWindow):
 
     # ---------- chrome
     def _header(self):
-        h = QHBoxLayout(); h.setSpacing(8)
+        h = QHBoxLayout(); h.setSpacing(10)
+        logo = QLabel()
+        if (ASSETS / "icon.png").exists():
+            logo.setPixmap(QPixmap(str(ASSETS / "icon.png")).scaled(34, 34, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        h.addWidget(logo)
         name = QLabel("Market Pulse"); name.setStyleSheet(f"font-family: '{SERIF}'; font-size: 28px;")
         by = QLabel("BY BLUE PEAK", objectName="eyebrow")
         h.addWidget(name); h.addSpacing(6); h.addWidget(by, 0, Qt.AlignBottom); h.addStretch()
@@ -516,27 +526,31 @@ class MainWindow(QMainWindow):
 
     # ---------- dashboard
     def render(self, p: Pulse):
-        w = QWidget(objectName="scroll"); v = QVBoxLayout(w); v.setSpacing(16); v.setContentsMargins(0, 4, 12, 12)
+        w = QWidget(objectName="scroll"); wrap = QHBoxLayout(w); wrap.setContentsMargins(8, 8, 20, 24)
+        col = QWidget(objectName="scroll"); col.setMaximumWidth(MAX_WIDTH)
+        wrap.addStretch(); wrap.addWidget(col, 100); wrap.addStretch()
+        v = QVBoxLayout(col); v.setSpacing(22); v.setContentsMargins(0, 0, 0, 0)
         v.addWidget(QLabel(long_date(p.asof, self.lang), objectName="display"))
         v.addWidget(QLabel(f"{self.t('asof')} {p.asof:%Y-%m-%d} · {len(p.quotes)} {self.t('assets')}", objectName="muted"))
-        v.addSpacing(6)
+        v.addSpacing(4)
 
-        top = QHBoxLayout(); top.setSpacing(16)
-        sc = card(); sv = QVBoxLayout(sc); sv.setContentsMargins(24, 20, 24, 20); sv.setSpacing(8)
-        sv.addWidget(QLabel(self.t("mood"), objectName="eyebrow"))
-        col = DOWN if p.sentiment < 40 else UP if p.sentiment > 60 else INK
-        n = QLabel(f"{p.sentiment}<span style='font-size:18px;color:{MUTED}'> /100</span>")
+        top = QHBoxLayout(); top.setSpacing(22)
+        sc = QFrame(objectName="mood"); sv = QVBoxLayout(sc); sv.setContentsMargins(30, 26, 30, 26); sv.setSpacing(10)
+        mood_eb = QLabel(self.t("mood"), objectName="eyebrow"); mood_eb.setStyleSheet(f"color: {GOLD};")
+        sv.addWidget(mood_eb)
+        col = DOWN_ON_DARK if p.sentiment < 40 else UP_ON_DARK if p.sentiment > 60 else CREAM
+        n = QLabel(f"{p.sentiment}<span style='font-size:18px;color:#a9c4bd'> /100</span>")
         n.setStyleSheet(f"font-family: '{MONO}'; font-size: 52px; color: {col};")
         sv.addWidget(n); sv.addWidget(QLabel(self.tr(p.sentiment_label), objectName="h2")); sv.addWidget(Gauge(p.sentiment))
-        br = QLabel(f"<span style='color:{UP}'>▲ {p.gainers} {self.t('gainers')}</span> &nbsp; "
-                    f"<span style='color:{DOWN}'>▼ {p.losers} {self.t('losers')}</span> &nbsp; "
-                    f"<span style='color:{MUTED}'>{p.unchanged} {self.t('unchanged')} · {self.t('avg')} {p.avg_change:+.2%}</span>")
+        br = QLabel(f"<span style='color:{UP_ON_DARK}'>▲ {p.gainers} {self.t('gainers')}</span> &nbsp; "
+                    f"<span style='color:{DOWN_ON_DARK}'>▼ {p.losers} {self.t('losers')}</span> &nbsp; "
+                    f"<span style='color:#a9c4bd'>{p.unchanged} {self.t('unchanged')} · {self.t('avg')} {p.avg_change:+.2%}</span>")
         sv.addWidget(br)
-        parts = QLabel(self.t("why") + ": " + " · ".join(f"{self.tr(k)} {val:.0f}" for k, val in p.sentiment_parts.items()),
-                       objectName="muted"); parts.setWordWrap(True); sv.addWidget(parts); sv.addStretch()
+        parts = QLabel(self.t("why") + ": " + " · ".join(f"{self.tr(k)} {val:.0f}" for k, val in p.sentiment_parts.items()))
+        parts.setWordWrap(True); parts.setStyleSheet("color: #a9c4bd; font-size: 12px;"); sv.addWidget(parts); sv.addStretch()
         top.addWidget(sc, 2)
 
-        su = card(); suv = QVBoxLayout(su); suv.setContentsMargins(24, 20, 24, 20); suv.setSpacing(10)
+        su = card(); suv = QVBoxLayout(su); suv.setContentsMargins(30, 26, 30, 26); suv.setSpacing(12)
         suv.addWidget(QLabel(self.t("summary"), objectName="eyebrow"))
         self.summary_label = QLabel(self.summary_text, objectName="body"); self.summary_label.setWordWrap(True)
         self.summary_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -550,25 +564,25 @@ class MainWindow(QMainWindow):
         top.addWidget(su, 3)
         v.addLayout(top)
 
-        v.addSpacing(8); v.addLayout(eyebrow(self.t("markets")))
+        v.addSpacing(10); v.addLayout(eyebrow(self.t("markets")))
         idx = [q for q in p.quotes if q.group == "index"]
         rest = sorted([q for q in p.quotes if q.group != "index"], key=lambda q: -abs(q.change))
-        ir = QHBoxLayout(); ir.setSpacing(12)
+        ir = QHBoxLayout(); ir.setSpacing(18)
         for q in idx:
             ir.addWidget(self._tile(q, True))
         v.addLayout(ir)
-        grid = QGridLayout(); grid.setSpacing(12)
+        grid = QGridLayout(); grid.setHorizontalSpacing(18); grid.setVerticalSpacing(18)
         for i, q in enumerate(rest):
-            grid.addWidget(self._tile(q, False), i // 4, i % 4)
+            grid.addWidget(self._tile(q, False), i // 3, i % 3)
         v.addLayout(grid)
 
-        v.addSpacing(8)
+        v.addSpacing(10)
         head = eyebrow(self.t("signals"))
         net_col = UP if p.net == "NET BULLISH" else DOWN if p.net == "NET BEARISH" else MUTED
         head.addWidget(pill(self.tr(p.net), net_col)); v.addLayout(head)
-        sg = QGridLayout(); sg.setSpacing(12)
+        sg = QGridLayout(); sg.setHorizontalSpacing(18); sg.setVerticalSpacing(18)
         for i, s in enumerate(p.signals):
-            f = card(); fv = QVBoxLayout(f); fv.setContentsMargins(18, 14, 18, 14); fv.setSpacing(6)
+            f = card(); fv = QVBoxLayout(f); fv.setContentsMargins(24, 20, 24, 20); fv.setSpacing(8)
             row = QHBoxLayout(); row.addWidget(QLabel(self.tr(s.title), objectName="h2")); row.addStretch()
             row.addWidget(pill(self.t(s.stance), {"bullish": UP, "bearish": DOWN}.get(s.stance, MUTED))); fv.addLayout(row)
             d = QLabel(s.detail); d.setWordWrap(True); d.setStyleSheet(f"color: {MUTED}; font-size: 13px;"); fv.addWidget(d)
@@ -576,9 +590,9 @@ class MainWindow(QMainWindow):
         v.addLayout(sg)
 
         if p.news:
-            v.addSpacing(8); v.addLayout(eyebrow(self.t("news")))
+            v.addSpacing(10); v.addLayout(eyebrow(self.t("news")))
             v.addWidget(self._story(p.news[0], lead=True))
-            ng = QGridLayout(); ng.setSpacing(12)
+            ng = QGridLayout(); ng.setHorizontalSpacing(18); ng.setVerticalSpacing(18)
             for i, item in enumerate(p.news[1:7]):
                 ng.addWidget(self._story(item), i // 2, i % 2)
             v.addLayout(ng)
@@ -586,7 +600,7 @@ class MainWindow(QMainWindow):
         self.body.setWidget(w)
 
     def _story(self, item, lead=False):
-        f = card(); h = QHBoxLayout(f); h.setContentsMargins(14, 14, 18, 14); h.setSpacing(16)
+        f = card(); h = QHBoxLayout(f); h.setContentsMargins(18, 18, 22, 18); h.setSpacing(20)
         ph = Photo(300, 180) if lead else Photo(120, 90)
         self.images.into(ph, item.get("image", "")); h.addWidget(ph, 0, Qt.AlignTop)
         col = QVBoxLayout(); col.setSpacing(6)
@@ -607,13 +621,13 @@ class MainWindow(QMainWindow):
         return f
 
     def _tile(self, q, big):
-        f = card(); v = QVBoxLayout(f); v.setContentsMargins(16, 12, 16, 10); v.setSpacing(3)
+        f = card(); v = QVBoxLayout(f); v.setContentsMargins(22, 18, 22, 16); v.setSpacing(6)
         top = QHBoxLayout()
-        top.addWidget(QLabel(q.ticker.replace("-USD", ""), objectName="eyebrow")); top.addStretch()
-        top.addWidget(QLabel(GROUP[q.group].upper(), objectName="eyebrow"))
-        v.addLayout(top)
-        v.addWidget(QLabel(q.name, objectName="h2"))
-        pr = QLabel(price(q.price)); pr.setStyleSheet(f"font-family: '{MONO}'; font-size: {24 if big else 19}px;")
+        top.addWidget(QLabel(q.name, objectName="h2")); top.addStretch()
+        tk = QLabel(q.ticker.replace("-USD", "")); tk.setToolTip(GROUP[q.group])
+        tk.setStyleSheet(f"color: {MUTED}; font-family: '{MONO}'; font-size: 11px; letter-spacing: 1px;")
+        top.addWidget(tk); v.addLayout(top)
+        pr = QLabel(price(q.price)); pr.setStyleSheet(f"font-family: '{MONO}'; font-size: {26 if big else 21}px;")
         v.addWidget(pr)
         up = q.change >= 0
         ch = QLabel(f"<span style='color:{UP if up else DOWN}'>{'▲' if up else '▼'} {q.change:+.2%}</span>"
@@ -643,7 +657,7 @@ class MainWindow(QMainWindow):
 
     def present(self, on):
         if on:
-            self.showFullScreen(); QApplication.instance().setStyleSheet(qss(1.2))
+            self.showFullScreen(); QApplication.instance().setStyleSheet(qss(1.1))
         else:
             self.showNormal(); QApplication.instance().setStyleSheet(qss())
         if self.pulse:
