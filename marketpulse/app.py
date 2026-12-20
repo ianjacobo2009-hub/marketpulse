@@ -4,63 +4,111 @@ from __future__ import annotations
 import os
 import sys
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QGuiApplication, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import (QAction, QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QPixmap)
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame,
+                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
+                               QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
-from . import __version__
+from . import __version__, cloud
 from .engine import Pulse, get_pulse
+from .report import markdown, price
 from .summary import ai_summary, get_key, local_summary, set_key
 
 ASSETS = (Path(getattr(sys, "_MEIPASS", "")) / "assets") if getattr(sys, "frozen", False) \
     else Path(__file__).resolve().parent.parent / "assets"
-BG, CARD, LINE, TEXT, MUTED = "#f6f8fc", "#ffffff", "#e3e8f2", "#0f172a", "#64748b"
-BLUE, GREEN, RED, AMBER = "#2563eb", "#16a34a", "#dc2626", "#d97706"
 
-QSS = f"""
-* {{ font-family: 'Helvetica Neue', 'Segoe UI', Arial, sans-serif; color: {TEXT}; }}
-QMainWindow, QWidget#root, QScrollArea, QWidget#scroll {{ background: {BG}; border: none; }}
-QFrame#card {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 14px; }}
-QLabel#muted {{ color: {MUTED}; font-size: 12px; }}
-QLabel#h1 {{ font-size: 26px; font-weight: 700; }}
-QLabel#h2 {{ font-size: 15px; font-weight: 700; }}
-QLabel#big {{ font-size: 44px; font-weight: 800; }}
-QPushButton {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 9px; padding: 7px 12px; }}
-QPushButton:hover {{ border-color: {BLUE}; }}
-QPushButton:checked {{ background: {BLUE}; color: white; border-color: {BLUE}; }}
-QPushButton#primary {{ background: {BLUE}; color: white; border: none; font-weight: 600; padding: 13px 22px; font-size: 15px; }}
-QPushButton#link {{ border: none; background: transparent; text-align: left; padding: 0; font-weight: 600; }}
-QPushButton#link:hover {{ color: {BLUE}; }}
-QLineEdit {{ border: 1px solid {LINE}; border-radius: 8px; padding: 8px; background: white; }}
+# Palette: warm paper, near-black ink, one navy accent, and green/red only for prices.
+PAPER, CARD, LINE, INK, MUTED = "#f7f5f0", "#ffffff", "#e4e1d8", "#111418", "#6b6f76"
+ACCENT, UP, DOWN, AMBER = "#1f3a5f", "#0f7b4f", "#b42318", "#b7791f"
+SANS, MONO, SERIF = "IBM Plex Sans", "IBM Plex Mono", "Instrument Serif"
+
+
+def qss(scale: float = 1.0) -> str:
+    z = lambda px: f"{round(px * scale)}px"
+    return f"""
+* {{ font-family: '{SANS}', 'Segoe UI', Arial, sans-serif; color: {INK}; font-size: {z(14)}; }}
+QMainWindow, QWidget#root, QScrollArea, QWidget#scroll {{ background: {PAPER}; border: none; }}
+QFrame#card {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 10px; }}
+QLabel#muted {{ color: {MUTED}; font-size: {z(12)}; }}
+QLabel#eyebrow {{ color: {MUTED}; font-family: '{MONO}'; font-size: {z(11)}; letter-spacing: 1px; }}
+QLabel#display {{ font-family: '{SERIF}'; font-size: {z(40)}; }}
+QLabel#h2 {{ font-size: {z(15)}; font-weight: 600; }}
+QLabel#num {{ font-family: '{MONO}'; font-weight: 500; }}
+QLabel#body {{ font-size: {z(15)}; line-height: 160%; }}
+QPushButton {{ background: transparent; border: 1px solid {LINE}; border-radius: 6px; padding: 6px 12px; }}
+QPushButton:hover {{ border-color: {INK}; }}
+QPushButton:checked {{ background: {INK}; color: {PAPER}; border-color: {INK}; }}
+QPushButton#primary {{ background: {INK}; color: {PAPER}; border: none; font-weight: 600; padding: 12px 22px;
+                       font-size: {z(15)}; border-radius: 6px; }}
+QPushButton#primary:hover {{ background: {ACCENT}; }}
+QPushButton#primary:disabled {{ background: {MUTED}; }}
+QPushButton#light {{ background: {PAPER}; color: {INK}; border: none; font-weight: 600; padding: 12px 22px;
+                     font-size: {z(15)}; border-radius: 6px; }}
+QPushButton#light:hover {{ background: white; }}
+QPushButton#light:disabled {{ background: #cfcac0; }}
+QLineEdit, QComboBox {{ border: 1px solid {LINE}; border-radius: 6px; padding: 7px; background: white; }}
+QMenuBar {{ background: {PAPER}; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; }}
+QScrollBar::handle:vertical {{ background: {LINE}; border-radius: 5px; min-height: 40px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
 """
 
+
 T = {
-    "en": {"title": "What's happening in the markets today?", "sub": "Live prices, top news and a clear summary in seconds",
-           "go": "Get today's market pulse", "loading": "Reading 20 markets and a year of history…", "refresh": "↻ Refresh",
-           "present": "Presentation mode", "settings": "⚙ Settings", "gainers": "gainers", "losers": "losers",
-           "unchanged": "unchanged", "avg": "Average move", "signals": "Quantitative signals", "summary": "Market summary",
-           "news": "Top news", "copy": "Copy summary", "export": "Export report…", "asof": "Prices as of",
-           "by_claude": "Written by Claude from today's data", "by_local": "Built from today's data · add a Claude key in Settings for a written analysis",
-           "bullish": "BULLISH", "bearish": "BEARISH", "neutral": "NEUTRAL", "why": "What makes up the score",
+    "en": {"title": "The market, in one screen.", "sub": "Twenty live markets, a fear and greed score, seven signals "
+           "and the morning's news, summed up in plain words.",
+           "go": "Get today's market pulse", "loading": "Reading 20 markets and a year of history…", "refresh": "Refresh",
+           "present": "Present", "settings": "Settings", "account": "Sign in", "gainers": "up", "losers": "down",
+           "unchanged": "flat", "avg": "Average move", "markets": "MARKETS", "signals": "SIGNALS",
+           "summary": "SUMMARY", "mood": "MARKET MOOD", "news": "NEWS", "copy": "Copy report", "export": "Export…",
+           "asof": "Stock prices as of the close on", "assets": "assets", "w1": "1w", "m1": "1m",
+           "by_claude": "Written by Claude from today's data.", "by_local": "Built from today's numbers. Add a Claude "
+           "key in Settings for a written analysis.", "bullish": "Bullish", "bearish": "Bearish", "neutral": "Neutral",
+           "why": "Score parts", "credit": "Photo: NYSE trading floor, Ryan Lawler (public domain)",
            "disclaimer": "Data from Yahoo Finance. Statistical signals, not financial advice."},
-    "es": {"title": "¿Qué está pasando hoy en los mercados?", "sub": "Precios en vivo, noticias clave y un resumen claro en segundos",
-           "go": "Ver el pulso del mercado", "loading": "Leyendo 20 mercados y un año de historia…", "refresh": "↻ Actualizar",
-           "present": "Modo presentación", "settings": "⚙ Ajustes", "gainers": "suben", "losers": "bajan",
-           "unchanged": "sin cambio", "avg": "Movimiento promedio", "signals": "Señales cuantitativas", "summary": "Resumen del mercado",
-           "news": "Noticias principales", "copy": "Copiar resumen", "export": "Exportar informe…", "asof": "Precios al",
-           "by_claude": "Escrito por Claude con los datos de hoy", "by_local": "Hecho con los datos de hoy · agrega una clave de Claude en Ajustes para un análisis escrito",
-           "bullish": "ALCISTA", "bearish": "BAJISTA", "neutral": "NEUTRAL", "why": "Qué compone el puntaje",
+    "es": {"title": "El mercado, en una pantalla.", "sub": "Veinte mercados en vivo, un puntaje de miedo y codicia, "
+           "siete señales y las noticias de la mañana, resumidos en palabras simples.",
+           "go": "Ver el pulso del mercado", "loading": "Leyendo 20 mercados y un año de historia…", "refresh": "Actualizar",
+           "present": "Presentar", "settings": "Ajustes", "account": "Iniciar sesión", "gainers": "suben",
+           "losers": "bajan", "unchanged": "sin cambio", "avg": "Movimiento promedio", "markets": "MERCADOS",
+           "signals": "SEÑALES", "summary": "RESUMEN", "mood": "ÁNIMO DEL MERCADO", "news": "NOTICIAS",
+           "copy": "Copiar informe", "export": "Exportar…", "asof": "Precios de acciones al cierre del",
+           "assets": "activos", "w1": "1s", "m1": "1m", "by_claude": "Escrito por Claude con los datos de hoy.",
+           "by_local": "Hecho con los números de hoy. Agrega una clave de Claude en Ajustes para un análisis escrito.",
+           "bullish": "Alcista", "bearish": "Bajista", "neutral": "Neutral", "why": "Partes del puntaje",
+           "credit": "Foto: piso de la NYSE, Ryan Lawler (dominio público)",
            "disclaimer": "Datos de Yahoo Finance. Señales estadísticas, no asesoría financiera."},
 }
 LABELS_ES = {"Extreme fear": "Miedo extremo", "Fear": "Miedo", "Neutral": "Neutral", "Greed": "Codicia",
              "Extreme greed": "Codicia extrema", "NET BULLISH": "BALANCE ALCISTA", "NET BEARISH": "BALANCE BAJISTA",
              "MIXED": "MIXTO", "Risk appetite": "Apetito de riesgo", "Dispersion": "Dispersión", "Volatility": "Volatilidad",
              "Unusual moves": "Movimientos inusuales", "Tech leadership": "Liderazgo tecnológico", "Crypto": "Cripto",
-             "Trend": "Tendencia"}
+             "Trend": "Tendencia", "Breadth": "Amplitud", "S&P 500 move vs normal": "S&P 500 vs un día normal",
+             "Trend (vs 50-day average)": "Tendencia (vs promedio de 50 días)",
+             "Fear gauge (VIX, inverted)": "Miedo (VIX, invertido)"}
+DAYS_ES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+MONTHS_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+             "noviembre", "diciembre"]
+GROUP = {"index": "Index", "crypto": "Crypto", "tech": "Tech", "financials": "Financials", "energy": "Energy",
+         "consumer": "Consumer", "defensive": "Defensive"}
+
+
+def long_date(d: datetime, lang: str) -> str:
+    # Built by hand: "%-d" isn't supported on Windows, and Spanish month names shouldn't depend on the OS locale.
+    if lang == "es":
+        return f"{DAYS_ES[d.weekday()].capitalize()} {d.day} de {MONTHS_ES[d.month - 1]} de {d.year}"
+    return f"{d:%A}, {d:%B} {d.day}, {d.year}"
+
+
+def load_fonts() -> None:
+    for f in sorted((ASSETS / "fonts").glob("*.ttf")):
+        QFontDatabase.addApplicationFont(str(f))
 
 
 class Worker(QObject):
@@ -77,28 +125,104 @@ class Worker(QObject):
             self.failed.emit(str(e))
 
 
-# ------------------------------------------------------------------ custom painted widgets
-class Gauge(QWidget):
-    """Horizontal fear-greed bar with a marker."""
-    def __init__(self):
-        super().__init__(); self.value = 50; self.setMinimumHeight(26)
+# ------------------------------------------------------------------ images from the web
+class Images(QObject):
+    """Downloads images once (news photos, the account avatar) and hands them to labels when they arrive."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.net = QNetworkAccessManager(self)
+        self.cache: dict[str, QPixmap] = {}
+        self.waiting: dict[str, list] = {}
 
-    def set(self, v):
-        self.value = v; self.update()
+    def into(self, label: "Photo", url: str):
+        if not url:
+            return
+        if url in self.cache:
+            label.set_pixmap(self.cache[url]); return
+        self.waiting.setdefault(url, []).append(label)
+        if len(self.waiting[url]) == 1:
+            req = QNetworkRequest(QUrl(url))
+            req.setAttribute(QNetworkRequest.RedirectPolicyAttribute, QNetworkRequest.NoLessSafeRedirectPolicy)
+            req.setTransferTimeout(15000)
+            r = self.net.get(req)
+            r.finished.connect(lambda r=r, u=url: self._done(r, u))
+
+    def _done(self, reply: QNetworkReply, url: str):
+        pm = QPixmap()
+        if reply.error() == QNetworkReply.NoError:
+            pm.loadFromData(reply.readAll())
+        reply.deleteLater()
+        if not pm.isNull():
+            self.cache[url] = pm
+        for lab in self.waiting.pop(url, []):
+            try:
+                if not pm.isNull():
+                    lab.set_pixmap(pm)
+            except RuntimeError:        # the label was destroyed by a re-render
+                pass
+
+
+class Photo(QWidget):
+    """Fills its box with an image (cropped, rounded corners); shows a soft placeholder until it loads."""
+    def __init__(self, w, h, radius=8, circle=False):
+        super().__init__(); self.setFixedSize(w, h); self.pm: QPixmap | None = None
+        self.radius, self.circle = radius, circle
+
+    def set_pixmap(self, pm: QPixmap):
+        self.pm = pm; self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.setRenderHint(QPainter.SmoothPixmapTransform)
+        path = QPainterPath(); r = QRectF(self.rect())
+        if self.circle:
+            path.addEllipse(r)
+        else:
+            path.addRoundedRect(r, self.radius, self.radius)
+        p.setClipPath(path)
+        if not self.pm:
+            p.fillRect(r, QColor("#ece8df")); return
+        s = self.pm.scaled(self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        p.drawPixmap(int((self.width() - s.width()) / 2), int((self.height() - s.height()) / 2), s)
+
+
+class Hero(QWidget):
+    """Home screen: full-width photo with a dark gradient and the headline on top."""
+    def __init__(self, image: Path):
+        super().__init__(); self.pm = QPixmap(str(image)) if image.exists() else QPixmap()
+        self.setMinimumHeight(520)
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.SmoothPixmapTransform); p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()); path = QPainterPath(); path.addRoundedRect(r, 12, 12); p.setClipPath(path)
+        p.fillRect(r, QColor("#1b1f24"))
+        if not self.pm.isNull():
+            s = self.pm.scaled(self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            p.drawPixmap(int((self.width() - s.width()) / 2), int((self.height() - s.height()) / 2), s)
+        g = QLinearGradient(r.topLeft(), r.bottomLeft())
+        g.setColorAt(0, QColor(17, 20, 24, 90)); g.setColorAt(0.55, QColor(17, 20, 24, 170)); g.setColorAt(1, QColor(17, 20, 24, 235))
+        p.fillRect(r, g)
+
+
+# ------------------------------------------------------------------ painted widgets
+class Gauge(QWidget):
+    """Thin fear-to-greed line with a marker."""
+    def __init__(self, value):
+        super().__init__(); self.value = value; self.setFixedHeight(22)
 
     def paintEvent(self, _):
         p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(4, 8, self.width() - 8, 10)
+        r = QRectF(2, 9, self.width() - 4, 4)
         g = QLinearGradient(r.topLeft(), r.topRight())
-        g.setColorAt(0, QColor(RED)); g.setColorAt(0.5, QColor("#cbd5e1")); g.setColorAt(1, QColor(GREEN))
-        path = QPainterPath(); path.addRoundedRect(r, 5, 5); p.fillPath(path, g)
+        g.setColorAt(0, QColor(DOWN)); g.setColorAt(0.5, QColor("#d6d2c8")); g.setColorAt(1, QColor(UP))
+        path = QPainterPath(); path.addRoundedRect(r, 2, 2); p.fillPath(path, g)
         x = r.left() + r.width() * self.value / 100
-        p.setPen(QPen(QColor(TEXT), 3)); p.drawLine(QPointF(x, 2), QPointF(x, 24))
+        p.setPen(Qt.NoPen); p.setBrush(QColor(INK)); p.drawEllipse(QPointF(x, 11), 6, 6)
+        p.setBrush(QColor(CARD)); p.drawEllipse(QPointF(x, 11), 2.5, 2.5)
 
 
 class Spark(QWidget):
     def __init__(self, data, up):
-        super().__init__(); self.data, self.up = data, up; self.setFixedHeight(34)
+        super().__init__(); self.data, self.up = data, up; self.setFixedHeight(30)
 
     def paintEvent(self, _):
         if len(self.data) < 2:
@@ -107,32 +231,46 @@ class Spark(QWidget):
         lo, hi = min(self.data), max(self.data); span = (hi - lo) or 1
         w, h = self.width() - 2, self.height() - 4
         pts = [QPointF(1 + w * i / (len(self.data) - 1), 2 + h * (1 - (v - lo) / span)) for i, v in enumerate(self.data)]
-        path = QPainterPath(pts[0])
+        line = QPainterPath(pts[0])
         for q in pts[1:]:
-            path.lineTo(q)
-        p.setPen(QPen(QColor(GREEN if self.up else RED), 1.8)); p.drawPath(path)
+            line.lineTo(q)
+        col = QColor(UP if self.up else DOWN)
+        fill = QPainterPath(line); fill.lineTo(pts[-1].x(), self.height()); fill.lineTo(pts[0].x(), self.height())
+        g = QLinearGradient(0, 0, 0, self.height()); c1 = QColor(col); c1.setAlpha(40); c2 = QColor(col); c2.setAlpha(0)
+        g.setColorAt(0, c1); g.setColorAt(1, c2); p.fillPath(fill, g)
+        p.setPen(QPen(col, 1.5)); p.drawPath(line)
 
 
 def card():
-    f = QFrame(objectName="card")
-    return f
+    return QFrame(objectName="card")
 
 
-def fmt_price(q):
-    if q.price >= 1000:
-        return f"${q.price:,.0f}"
-    return f"${q.price:,.2f}"
+def eyebrow(text):
+    """Small mono section label with a hairline rule after it."""
+    row = QHBoxLayout(); row.setSpacing(12)
+    row.addWidget(QLabel(text, objectName="eyebrow"))
+    rule = QFrame(); rule.setFixedHeight(1); rule.setStyleSheet(f"background: {LINE};")
+    rule.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed); row.addWidget(rule, 1)
+    return row
 
 
+def pill(text, color):
+    lab = QLabel(text.upper())
+    lab.setStyleSheet(f"color: {color}; border: 1px solid {color}; border-radius: 4px; padding: 1px 6px; "
+                      f"font-family: '{MONO}'; font-size: 10px; letter-spacing: 1px;")
+    return lab
+
+
+# ------------------------------------------------------------------ dialogs
 class SettingsDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("Settings"); self.setMinimumWidth(460)
-        v = QVBoxLayout(self)
-        v.addWidget(QLabel("<b>Claude API key</b> (optional)"))
-        info = QLabel("With a key, Market Pulse asks Claude to write the daily summary. Without one, it writes a "
-                      "summary from the numbers. The key is kept in your system keychain, never in a file.",
-                      objectName="muted"); info.setWordWrap(True); v.addWidget(info)
+        self.setWindowTitle("Settings"); self.setMinimumWidth(480)
+        v = QVBoxLayout(self); v.setSpacing(10); v.setContentsMargins(22, 20, 22, 18)
+        v.addWidget(QLabel("Claude API key (optional)", objectName="h2"))
+        info = QLabel("With a key, Claude writes the daily summary. Without one, Market Pulse builds it from the "
+                      "numbers. The key stays in your system keychain, never in a file.", objectName="muted")
+        info.setWordWrap(True); v.addWidget(info)
         self.key = QLineEdit(); self.key.setEchoMode(QLineEdit.Password)
         self.key.setPlaceholderText("sk-ant-…  (saved)" if get_key() else "sk-ant-…")
         v.addWidget(self.key)
@@ -151,40 +289,133 @@ class SettingsDialog(QDialog):
         set_key(None); self.key.setPlaceholderText("sk-ant-…"); QMessageBox.information(self, "Settings", "Key removed.")
 
 
+class AccountDialog(QDialog):
+    """Sign in with Google, and choose whether to get the daily report by email."""
+    def __init__(self, win: "MainWindow"):
+        super().__init__(win); self.win = win
+        self.setWindowTitle("Account"); self.setMinimumWidth(460)
+        self.v = QVBoxLayout(self); self.v.setSpacing(12); self.v.setContentsMargins(24, 22, 24, 20)
+        self.build()
+
+    def clear(self):
+        while self.v.count():
+            it = self.v.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+            elif it.layout():
+                QWidget().setLayout(it.layout())
+
+    def build(self):
+        self.clear(); s = self.win.session; es = self.win.lang == "es"
+        title = QLabel("Market Pulse", objectName="display"); title.setStyleSheet(f"font-family: '{SERIF}'; font-size: 30px;")
+        self.v.addWidget(title)
+        if not cloud.configured():
+            m = QLabel("Accounts aren't set up in this build yet.", objectName="muted"); self.v.addWidget(m)
+        elif not s:
+            m = QLabel("Crea una cuenta con Google para recibir el informe diario por correo." if es else
+                       "Create an account with Google to get the daily report by email.")
+            m.setWordWrap(True); self.v.addWidget(m)
+            self.btn = QPushButton("Continuar con Google" if es else "Continue with Google", objectName="primary")
+            self.btn.clicked.connect(self.sign_in); self.v.addWidget(self.btn)
+            fine = QLabel("Solo guardamos tu nombre, correo y foto de Google, y tu preferencia de correo." if es else
+                          "We keep only your Google name, email and photo, and your email preference.", objectName="muted")
+            fine.setWordWrap(True); self.v.addWidget(fine)
+        else:
+            row = QHBoxLayout(); av = Photo(48, 48, circle=True); self.win.images.into(av, s.avatar); row.addWidget(av)
+            col = QVBoxLayout(); col.addWidget(QLabel(s.name, objectName="h2")); col.addWidget(QLabel(s.email, objectName="muted"))
+            row.addLayout(col, 1); self.v.addLayout(row)
+            self.daily = QCheckBox("Enviarme el informe cada mañana de lunes a viernes" if es else
+                                   "Email me the report every weekday morning")
+            self.lang = QComboBox(); self.lang.addItem("English", "en"); self.lang.addItem("Español", "es")
+            note = QLabel("Llega hacia las 7:30 a. m. (hora de Bogotá)." if es else "Arrives around 7:30 a.m. Bogotá time.",
+                          objectName="muted")
+            self.v.addWidget(self.daily)
+            lr = QHBoxLayout(); lr.addWidget(QLabel("Idioma del correo" if es else "Email language")); lr.addWidget(self.lang)
+            lr.addStretch(); self.v.addLayout(lr); self.v.addWidget(note)
+            self.status = QLabel("", objectName="muted"); self.v.addWidget(self.status)
+            br = QHBoxLayout()
+            out = QPushButton("Cerrar sesión" if es else "Sign out"); out.clicked.connect(self.sign_out)
+            self.save_btn = QPushButton("Guardar" if es else "Save", objectName="primary"); self.save_btn.clicked.connect(self.save)
+            br.addWidget(out); br.addStretch(); br.addWidget(self.save_btn); self.v.addLayout(br)
+            self.daily.setEnabled(False); self.save_btn.setEnabled(False)
+            self.status.setText("Cargando…" if es else "Loading…")
+            self.win._run(cloud.get_subscription, self.loaded, s, fail=self.failed)
+
+    def sign_in(self):
+        self.btn.setEnabled(False)
+        self.btn.setText("Termina en tu navegador…" if self.win.lang == "es" else "Finish in your browser…")
+        self.win._run(cloud.sign_in_with_google, self.signed_in, fail=self.failed)
+
+    def signed_in(self, s):
+        self.win.set_session(s); self.build()
+
+    def loaded(self, sub):
+        if not hasattr(self, "daily"):
+            return
+        self.daily.setChecked(bool(sub.get("daily_email"))); self.lang.setCurrentIndex(1 if sub.get("lang") == "es" else 0)
+        self.daily.setEnabled(True); self.save_btn.setEnabled(True); self.status.setText("")
+
+    def save(self):
+        self.save_btn.setEnabled(False)
+        self.win._run(cloud.set_subscription, self.saved, self.win.session, self.daily.isChecked(),
+                      self.lang.currentData(), fail=self.failed)
+
+    def saved(self, _):
+        es = self.win.lang == "es"
+        self.status.setText(("Listo. " if es else "Saved. ") + (
+            ("Recibirás el informe cada mañana." if es else "You'll get the report every weekday morning.")
+            if self.daily.isChecked() else ("No recibirás correos." if es else "You won't get emails.")))
+        self.save_btn.setEnabled(True)
+
+    def failed(self, msg):
+        QMessageBox.warning(self, "Account", msg)
+        if self.win.session is None:
+            self.build()
+        elif hasattr(self, "save_btn"):
+            self.save_btn.setEnabled(True); self.daily.setEnabled(True); self.status.setText("")
+
+    def sign_out(self):
+        cloud.sign_out(self.win.session); self.win.set_session(None); self.build()
+
+
+# ------------------------------------------------------------------ main window
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Market Pulse")
-        self.resize(1280, 900)
+        self.resize(1320, 920); self.setMinimumSize(1000, 700)
         self.lang = "en"
         self.pulse: Pulse | None = None
         self.summary_text, self.summary_src = "", "local"
+        self.session = None
+        self.images = Images(self)
         self._threads = []
 
         root = QWidget(objectName="root"); self.setCentralWidget(root)
-        self.outer = QVBoxLayout(root); self.outer.setContentsMargins(24, 16, 24, 16)
+        self.outer = QVBoxLayout(root); self.outer.setContentsMargins(32, 18, 32, 16); self.outer.setSpacing(14)
         self.outer.addLayout(self._header())
-        self.body = QScrollArea(); self.body.setWidgetResizable(True)
+        self.body = QScrollArea(); self.body.setWidgetResizable(True); self.body.setFrameShape(QFrame.NoFrame)
         self.outer.addWidget(self.body, 1)
         self._menu()
         self.show_home()
+        if cloud.configured():
+            self._run(cloud.restore, self.set_session, fail=lambda _m: None)
 
     # ---------- chrome
     def _header(self):
-        h = QHBoxLayout()
-        logo = QLabel()
-        if (ASSETS / "icon.png").exists():
-            logo.setPixmap(QPixmap(str(ASSETS / "icon.png")).scaled(34, 34, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        name = QLabel("Market Pulse"); name.setStyleSheet(f"font-size: 18px; font-weight: 700; color: {BLUE};")
-        h.addWidget(logo); h.addWidget(name); h.addStretch()
+        h = QHBoxLayout(); h.setSpacing(8)
+        name = QLabel("Market Pulse"); name.setStyleSheet(f"font-family: '{SERIF}'; font-size: 28px;")
+        by = QLabel("BY BLUE PEAK", objectName="eyebrow")
+        h.addWidget(name); h.addSpacing(6); h.addWidget(by, 0, Qt.AlignBottom); h.addStretch()
         self.btn_refresh = QPushButton(); self.btn_refresh.clicked.connect(self.load); self.btn_refresh.hide()
         self.btn_present = QPushButton(); self.btn_present.setCheckable(True); self.btn_present.toggled.connect(self.present)
         self.btn_settings = QPushButton(); self.btn_settings.clicked.connect(self.open_settings)
+        self.btn_account = QPushButton(); self.btn_account.clicked.connect(self.open_account)
         self.btn_es = QPushButton("ES"); self.btn_en = QPushButton("EN")
-        for b, l in ((self.btn_es, "es"), (self.btn_en, "en")):
-            b.setCheckable(True); b.setFixedWidth(44); b.clicked.connect(lambda _=False, l=l: self.set_lang(l))
+        for b, l in ((self.btn_en, "en"), (self.btn_es, "es")):
+            b.setCheckable(True); b.setFixedWidth(42); b.clicked.connect(lambda _=False, l=l: self.set_lang(l))
         self.btn_en.setChecked(True)
-        for w in (self.btn_refresh, self.btn_present, self.btn_settings, self.btn_es, self.btn_en):
+        for w in (self.btn_refresh, self.btn_present, self.btn_settings, self.btn_en, self.btn_es, self.btn_account):
             h.addWidget(w)
         self._retext()
         return h
@@ -205,37 +436,41 @@ class MainWindow(QMainWindow):
     def _retext(self):
         self.btn_refresh.setText(self.t("refresh")); self.btn_present.setText(self.t("present"))
         self.btn_settings.setText(self.t("settings"))
+        self.btn_account.setText(self.session.name.split(" ")[0] if self.session else self.t("account"))
+
+    def set_session(self, s):
+        self.session = s; self._retext()
 
     def set_lang(self, l):
         self.lang = l; self.btn_es.setChecked(l == "es"); self.btn_en.setChecked(l == "en"); self._retext()
         if self.pulse:
-            if self.summary_src == "local":
-                self.summary_text = local_summary(self.pulse, l)
+            self.summary_text, self.summary_src = local_summary(self.pulse, l), "local"
             self.render(self.pulse)
-            if self.summary_src == "claude":
+            if get_key():
                 self.start_summary()
         else:
             self.show_home()
 
-    # ---------- screens
+    # ---------- home
     def show_home(self):
-        w = QWidget(objectName="scroll"); v = QVBoxLayout(w); v.addStretch()
-        icon = QLabel(); icon.setAlignment(Qt.AlignCenter)
-        if (ASSETS / "icon.png").exists():
-            icon.setPixmap(QPixmap(str(ASSETS / "icon.png")).scaled(72, 72, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        t = QLabel(self.t("title"), objectName="h1"); t.setAlignment(Qt.AlignCenter)
-        s = QLabel(self.t("sub"), objectName="muted"); s.setAlignment(Qt.AlignCenter); s.setStyleSheet("font-size: 15px;")
-        self.go = QPushButton(self.t("go"), objectName="primary"); self.go.clicked.connect(self.load)
-        self.go.setFixedWidth(340)
-        row = QHBoxLayout(); row.addStretch(); row.addWidget(self.go); row.addStretch()
-        d = QLabel(self.t("disclaimer"), objectName="muted"); d.setAlignment(Qt.AlignCenter)
-        for x in (icon, t, s):
-            v.addWidget(x)
-        v.addSpacing(18); v.addLayout(row); v.addSpacing(8); v.addWidget(d); v.addStretch()
+        w = QWidget(objectName="scroll"); v = QVBoxLayout(w); v.setContentsMargins(0, 0, 0, 0)
+        hero = Hero(ASSETS / "hero.jpg"); hv = QVBoxLayout(hero); hv.setContentsMargins(56, 40, 56, 28); hv.addStretch()
+        eb = QLabel("MARKET PULSE · " + datetime.now().strftime("%Y-%m-%d"), objectName="eyebrow")
+        eb.setStyleSheet("color: #d9d4c8;")
+        t = QLabel(self.t("title")); t.setStyleSheet(f"font-family: '{SERIF}'; font-size: 64px; color: {PAPER};")
+        s = QLabel(self.t("sub")); s.setWordWrap(True); s.setMaximumWidth(620)
+        s.setStyleSheet("font-size: 17px; color: #e8e4da; line-height: 150%;")
+        self.go = QPushButton(self.t("go"), objectName="light"); self.go.clicked.connect(self.load); self.go.setFixedWidth(320)
+        credit = QLabel(self.t("credit")); credit.setStyleSheet("color: #a8a397; font-size: 11px;")
+        for x in (eb, t, s):
+            hv.addWidget(x)
+        hv.addSpacing(22); hv.addWidget(self.go); hv.addSpacing(28); hv.addWidget(credit, 0, Qt.AlignRight)
+        v.addWidget(hero, 1)
+        d = QLabel(self.t("disclaimer"), objectName="muted"); d.setAlignment(Qt.AlignCenter); v.addWidget(d)
         self.body.setWidget(w)
 
     def load(self):
-        if hasattr(self, "go") and self.go is not None:
+        if getattr(self, "go", None) is not None:
             try:
                 self.go.setEnabled(False); self.go.setText(self.t("loading"))
             except RuntimeError:
@@ -243,9 +478,9 @@ class MainWindow(QMainWindow):
         self.btn_refresh.setEnabled(False)
         self._run(get_pulse, self.on_pulse)
 
-    def _run(self, fn, ok, *a):
+    def _run(self, fn, ok, *a, fail=None):
         th = QThread(self); w = Worker(fn, *a); w.moveToThread(th)
-        th.started.connect(w.run); w.done.connect(ok); w.failed.connect(self.on_fail)
+        th.started.connect(w.run); w.done.connect(ok); w.failed.connect(fail or self.on_fail)
         w.done.connect(th.quit); w.failed.connect(th.quit)
         self._threads = [(x, y) for x, y in self._threads if not x.isFinished()]
         self._threads.append((th, w)); th.start()
@@ -257,7 +492,7 @@ class MainWindow(QMainWindow):
             self.show_home()
 
     def on_pulse(self, p: Pulse):
-        self.pulse = p
+        self.pulse = p; self.go = None
         self.btn_refresh.show(); self.btn_refresh.setEnabled(True)
         self.summary_text, self.summary_src = local_summary(p, self.lang), "local"
         self.render(p)
@@ -265,44 +500,48 @@ class MainWindow(QMainWindow):
             self.start_summary()
 
     def start_summary(self):
-        self._run(ai_summary, self.on_summary, self.pulse, self.lang)
+        lang = self.lang
+        self._run(lambda: (lang, *ai_summary(self.pulse, lang)), self.on_summary)
 
     def on_summary(self, res):
-        self.summary_text, self.summary_src = res
-        self.summary_label.setText(self.summary_text)
-        self.summary_src_label.setText(self.t("by_claude") if self.summary_src == "claude" else self.t("by_local"))
+        lang, text, src = res
+        if lang != self.lang:          # the language changed while Claude was writing; that answer is stale
+            return
+        self.summary_text, self.summary_src = text, src
+        try:
+            self.summary_label.setText(text)
+            self.summary_src_label.setText(self.t("by_claude") if src == "claude" else self.t("by_local"))
+        except RuntimeError:
+            pass
 
     # ---------- dashboard
     def render(self, p: Pulse):
-        w = QWidget(objectName="scroll"); v = QVBoxLayout(w); v.setSpacing(14)
-        date = QLabel(p.asof.strftime("%A, %B %-d, %Y") if self.lang == "en" else p.asof.strftime("%d/%m/%Y"), objectName="h1")
-        v.addWidget(date)
-        v.addWidget(QLabel(f"{self.t('asof')} {p.asof:%Y-%m-%d} · {len(p.quotes)} assets", objectName="muted"))
+        w = QWidget(objectName="scroll"); v = QVBoxLayout(w); v.setSpacing(16); v.setContentsMargins(0, 4, 12, 12)
+        v.addWidget(QLabel(long_date(p.asof, self.lang), objectName="display"))
+        v.addWidget(QLabel(f"{self.t('asof')} {p.asof:%Y-%m-%d} · {len(p.quotes)} {self.t('assets')}", objectName="muted"))
+        v.addSpacing(6)
 
-        top = QHBoxLayout(); top.setSpacing(14)
-        # sentiment card
-        sc = card(); sv = QVBoxLayout(sc); sv.setContentsMargins(20, 16, 20, 16)
-        col = RED if p.sentiment < 40 else GREEN if p.sentiment > 60 else MUTED
-        n = QLabel(f"{p.sentiment}<span style='font-size:20px;color:{MUTED}'> / 100</span>", objectName="big")
-        n.setStyleSheet(f"color: {col};"); n.setAlignment(Qt.AlignCenter)
-        lab = QLabel(self.tr(p.sentiment_label), objectName="h2"); lab.setAlignment(Qt.AlignCenter)
-        g = Gauge(); g.set(p.sentiment)
-        br = QLabel(f"<span style='color:{GREEN}'>▲ {p.gainers} {self.t('gainers')}</span> &nbsp; "
-                    f"— {p.unchanged} {self.t('unchanged')} &nbsp; <span style='color:{RED}'>▼ {p.losers} {self.t('losers')}</span>")
-        br.setAlignment(Qt.AlignCenter)
-        avg = QLabel(f"{self.t('avg')}: {p.avg_change:+.2%}", objectName="muted"); avg.setAlignment(Qt.AlignCenter)
-        parts = QLabel(self.t("why") + ": " + " · ".join(f"{self.tr(k)} {v:.0f}" for k, v in p.sentiment_parts.items()),
-                       objectName="muted"); parts.setWordWrap(True); parts.setAlignment(Qt.AlignCenter)
-        for x in (n, lab, g, br, avg, parts):
-            sv.addWidget(x)
+        top = QHBoxLayout(); top.setSpacing(16)
+        sc = card(); sv = QVBoxLayout(sc); sv.setContentsMargins(24, 20, 24, 20); sv.setSpacing(8)
+        sv.addWidget(QLabel(self.t("mood"), objectName="eyebrow"))
+        col = DOWN if p.sentiment < 40 else UP if p.sentiment > 60 else INK
+        n = QLabel(f"{p.sentiment}<span style='font-size:18px;color:{MUTED}'> /100</span>")
+        n.setStyleSheet(f"font-family: '{MONO}'; font-size: 52px; color: {col};")
+        sv.addWidget(n); sv.addWidget(QLabel(self.tr(p.sentiment_label), objectName="h2")); sv.addWidget(Gauge(p.sentiment))
+        br = QLabel(f"<span style='color:{UP}'>▲ {p.gainers} {self.t('gainers')}</span> &nbsp; "
+                    f"<span style='color:{DOWN}'>▼ {p.losers} {self.t('losers')}</span> &nbsp; "
+                    f"<span style='color:{MUTED}'>{p.unchanged} {self.t('unchanged')} · {self.t('avg')} {p.avg_change:+.2%}</span>")
+        sv.addWidget(br)
+        parts = QLabel(self.t("why") + ": " + " · ".join(f"{self.tr(k)} {val:.0f}" for k, val in p.sentiment_parts.items()),
+                       objectName="muted"); parts.setWordWrap(True); sv.addWidget(parts); sv.addStretch()
         top.addWidget(sc, 2)
-        # summary card
-        su = card(); suv = QVBoxLayout(su); suv.setContentsMargins(20, 16, 20, 16)
-        suv.addWidget(QLabel(self.t("summary"), objectName="h2"))
-        self.summary_label = QLabel(self.summary_text); self.summary_label.setWordWrap(True)
-        self.summary_label.setStyleSheet("font-size: 14px; line-height: 150%;")
+
+        su = card(); suv = QVBoxLayout(su); suv.setContentsMargins(24, 20, 24, 20); suv.setSpacing(10)
+        suv.addWidget(QLabel(self.t("summary"), objectName="eyebrow"))
+        self.summary_label = QLabel(self.summary_text, objectName="body"); self.summary_label.setWordWrap(True)
         self.summary_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.summary_src_label = QLabel(self.t("by_claude") if self.summary_src == "claude" else self.t("by_local"), objectName="muted")
+        self.summary_src_label = QLabel(self.t("by_claude") if self.summary_src == "claude" else self.t("by_local"),
+                                        objectName="muted")
         self.summary_src_label.setWordWrap(True)
         suv.addWidget(self.summary_label); suv.addStretch(); suv.addWidget(self.summary_src_label)
         bt = QHBoxLayout(); c = QPushButton(self.t("copy")); c.clicked.connect(self.copy)
@@ -311,7 +550,7 @@ class MainWindow(QMainWindow):
         top.addWidget(su, 3)
         v.addLayout(top)
 
-        # tiles: indexes first, then everything else by size of move
+        v.addSpacing(8); v.addLayout(eyebrow(self.t("markets")))
         idx = [q for q in p.quotes if q.group == "index"]
         rest = sorted([q for q in p.quotes if q.group != "index"], key=lambda q: -abs(q.change))
         ir = QHBoxLayout(); ir.setSpacing(12)
@@ -323,71 +562,72 @@ class MainWindow(QMainWindow):
             grid.addWidget(self._tile(q, False), i // 4, i % 4)
         v.addLayout(grid)
 
-        # signals
-        head = QHBoxLayout(); head.addWidget(QLabel(self.t("signals"), objectName="h2")); head.addStretch()
-        net = QLabel(self.tr(p.net)); net.setStyleSheet(
-            f"font-weight: 700; color: {GREEN if p.net == 'NET BULLISH' else RED if p.net == 'NET BEARISH' else MUTED};")
-        head.addWidget(net); v.addLayout(head)
+        v.addSpacing(8)
+        head = eyebrow(self.t("signals"))
+        net_col = UP if p.net == "NET BULLISH" else DOWN if p.net == "NET BEARISH" else MUTED
+        head.addWidget(pill(self.tr(p.net), net_col)); v.addLayout(head)
         sg = QGridLayout(); sg.setSpacing(12)
         for i, s in enumerate(p.signals):
-            f = card(); fv = QVBoxLayout(f); fv.setContentsMargins(14, 12, 14, 12)
+            f = card(); fv = QVBoxLayout(f); fv.setContentsMargins(18, 14, 18, 14); fv.setSpacing(6)
             row = QHBoxLayout(); row.addWidget(QLabel(self.tr(s.title), objectName="h2")); row.addStretch()
-            stc = {"bullish": GREEN, "bearish": RED}.get(s.stance, MUTED)
-            st = QLabel(self.t(s.stance)); st.setStyleSheet(f"color: {stc}; font-weight: 700; font-size: 11px;")
-            row.addWidget(st); fv.addLayout(row)
-            d = QLabel(s.detail, objectName="muted"); d.setWordWrap(True); d.setStyleSheet("font-size: 13px;"); fv.addWidget(d)
+            row.addWidget(pill(self.t(s.stance), {"bullish": UP, "bearish": DOWN}.get(s.stance, MUTED))); fv.addLayout(row)
+            d = QLabel(s.detail); d.setWordWrap(True); d.setStyleSheet(f"color: {MUTED}; font-size: 13px;"); fv.addWidget(d)
             sg.addWidget(f, i // 2, i % 2)
         v.addLayout(sg)
 
-        # news
         if p.news:
-            v.addWidget(QLabel(self.t("news"), objectName="h2"))
+            v.addSpacing(8); v.addLayout(eyebrow(self.t("news")))
+            v.addWidget(self._story(p.news[0], lead=True))
             ng = QGridLayout(); ng.setSpacing(12)
-            for i, item in enumerate(p.news[:8]):
-                f = card(); fv = QVBoxLayout(f); fv.setContentsMargins(14, 12, 14, 12)
-                fv.addWidget(QLabel(item["source"].upper(), objectName="muted"))
-                lab = QLabel(item["title"]); lab.setWordWrap(True); lab.setStyleSheet("font-weight: 600; font-size: 14px;")
-                lab.setCursor(Qt.PointingHandCursor)
-                url = item["url"]
-                lab.mousePressEvent = (lambda _e, u=url: webbrowser.open(u)) if url else (lambda _e: None)
-                fv.addWidget(lab)
-                if item["summary"]:
-                    s = QLabel(item["summary"], objectName="muted"); s.setWordWrap(True); fv.addWidget(s)
-                fv.addStretch()
-                ng.addWidget(f, i // 2, i % 2)
+            for i, item in enumerate(p.news[1:7]):
+                ng.addWidget(self._story(item), i // 2, i % 2)
             v.addLayout(ng)
-        v.addWidget(QLabel(self.t("disclaimer"), objectName="muted"))
+        v.addSpacing(6); v.addWidget(QLabel(self.t("disclaimer"), objectName="muted"))
         self.body.setWidget(w)
 
+    def _story(self, item, lead=False):
+        f = card(); h = QHBoxLayout(f); h.setContentsMargins(14, 14, 18, 14); h.setSpacing(16)
+        ph = Photo(300, 180) if lead else Photo(120, 90)
+        self.images.into(ph, item.get("image", "")); h.addWidget(ph, 0, Qt.AlignTop)
+        col = QVBoxLayout(); col.setSpacing(6)
+        when = item.get("time", "")[11:16]
+        col.addWidget(QLabel(f"{item['source'].upper()}{' · ' + when + ' UTC' if when else ''}", objectName="eyebrow"))
+        title = QLabel(item["title"]); title.setWordWrap(True)
+        title.setStyleSheet(f"font-family: '{SERIF}'; font-size: {30 if lead else 19}px;")
+        title.setCursor(Qt.PointingHandCursor)
+        url = item["url"]
+        if url:
+            title.mousePressEvent = lambda _e, u=url: webbrowser.open(u)
+            title.setToolTip(url)
+        col.addWidget(title)
+        if item.get("summary") and lead:
+            s = QLabel(item["summary"]); s.setWordWrap(True); s.setStyleSheet(f"color: {MUTED}; font-size: 14px;")
+            col.addWidget(s)
+        col.addStretch(); h.addLayout(col, 1)
+        return f
+
     def _tile(self, q, big):
-        f = card(); v = QVBoxLayout(f); v.setContentsMargins(14, 10, 14, 10); v.setSpacing(2)
-        dot = {"index": BLUE, "crypto": AMBER, "tech": "#7c3aed", "financials": "#0891b2", "energy": "#65a30d",
-               "consumer": "#db2777", "defensive": "#0d9488"}[q.group]
-        v.addWidget(QLabel(f"<span style='color:{dot}'>●</span> {q.name} <span style='color:{MUTED}'>{q.ticker}</span>"))
-        pr = QLabel(fmt_price(q)); pr.setStyleSheet(f"font-size: {22 if big else 18}px; font-weight: 700;")
+        f = card(); v = QVBoxLayout(f); v.setContentsMargins(16, 12, 16, 10); v.setSpacing(3)
+        top = QHBoxLayout()
+        top.addWidget(QLabel(q.ticker.replace("-USD", ""), objectName="eyebrow")); top.addStretch()
+        top.addWidget(QLabel(GROUP[q.group].upper(), objectName="eyebrow"))
+        v.addLayout(top)
+        v.addWidget(QLabel(q.name, objectName="h2"))
+        pr = QLabel(price(q.price)); pr.setStyleSheet(f"font-family: '{MONO}'; font-size: {24 if big else 19}px;")
         v.addWidget(pr)
         up = q.change >= 0
-        ch = QLabel(f"{'▲' if up else '▼'} {q.change:+.2%} <span style='color:{MUTED}'>· 5d {q.change_5d:+.1%} · 1m {q.change_1m:+.1%}</span>")
-        ch.setStyleSheet(f"color: {GREEN if up else RED}; font-weight: 600;")
+        ch = QLabel(f"<span style='color:{UP if up else DOWN}'>{'▲' if up else '▼'} {q.change:+.2%}</span>"
+                    f"<span style='color:{MUTED}'> · {self.t('w1')} {q.change_5d:+.1%} · {self.t('m1')} {q.change_1m:+.1%}</span>")
+        ch.setStyleSheet(f"font-family: '{MONO}'; font-size: 12px;")
         v.addWidget(ch); v.addWidget(Spark(q.spark, q.spark[-1] >= q.spark[0]))
         if abs(q.z) >= 2:
-            f.setStyleSheet(f"QFrame#card {{ border: 2px solid {GREEN if up else RED}; }}")
-            f.setToolTip(f"Unusual move: {q.z:+.1f} standard deviations")
+            f.setStyleSheet(f"QFrame#card {{ border: 1.5px solid {UP if up else DOWN}; }}")
+            f.setToolTip(f"Unusual move: {q.z:+.1f} standard deviations from a normal day")
         return f
 
     # ---------- actions
     def report(self):
-        p = self.pulse
-        lines = [f"# Market Pulse · {p.asof:%Y-%m-%d}", "",
-                 f"**Sentiment:** {p.sentiment}/100 ({p.sentiment_label}) · ▲ {p.gainers} ▼ {p.losers} — {p.unchanged} · "
-                 f"average {p.avg_change:+.2%}", "", "## Summary", self.summary_text, "", "## Prices",
-                 "| Asset | Price | Day | 5 days | 1 month |", "|---|---|---|---|---|",
-                 *[f"| {q.name} ({q.ticker}) | {fmt_price(q)} | {q.change:+.2%} | {q.change_5d:+.1%} | {q.change_1m:+.1%} |"
-                   for q in p.quotes],
-                 "", f"## Signals: {p.net}", *[f"- **{s.title}** ({s.stance}): {s.detail}" for s in p.signals],
-                 "", "## News", *[f"- {n['source']}: [{n['title']}]({n['url']})" for n in p.news],
-                 "", "_Data from Yahoo Finance. Not financial advice._"]
-        return "\n".join(lines)
+        return markdown(self.pulse, self.summary_text)
 
     def copy(self):
         if self.pulse:
@@ -403,9 +643,9 @@ class MainWindow(QMainWindow):
 
     def present(self, on):
         if on:
-            self.showFullScreen(); QApplication.instance().setStyleSheet(QSS + "* { font-size: 16px; }")
+            self.showFullScreen(); QApplication.instance().setStyleSheet(qss(1.2))
         else:
-            self.showNormal(); QApplication.instance().setStyleSheet(QSS)
+            self.showNormal(); QApplication.instance().setStyleSheet(qss())
         if self.pulse:
             self.render(self.pulse)
 
@@ -413,27 +653,37 @@ class MainWindow(QMainWindow):
         if SettingsDialog(self).exec() and self.pulse and get_key():
             self.start_summary()
 
+    def open_account(self):
+        AccountDialog(self).exec()
+
     def about(self):
         QMessageBox.about(self, "About Market Pulse",
                           f"<b>Market Pulse {__version__}</b><br>by Blue Peak AI &amp; Finance Solutions.<br><br>"
-                          "20 markets, a fear–greed score, 7 quantitative signals and a daily summary.<br>"
-                          "Data from Yahoo Finance. Not financial advice.")
+                          "20 markets, a fear and greed score, 7 quantitative signals and a daily summary.<br>"
+                          "Data from Yahoo Finance. Not financial advice.<br><br>"
+                          "Fonts: IBM Plex Sans and Mono, Instrument Serif (SIL Open Font License).<br>"
+                          "Home photo: NYSE trading floor by Ryan Lawler, public domain (Wikimedia Commons).")
 
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("Market Pulse"); app.setStyleSheet(QSS)
+    app.setApplicationName("Market Pulse")
+    load_fonts()
+    app.setFont(QFont(SANS, 13))
+    app.setStyleSheet(qss())
     if (ASSETS / "icon.png").exists():
         app.setWindowIcon(QIcon(str(ASSETS / "icon.png")))
     w = MainWindow(); w.show()
     snap = os.environ.get("MARKETPULSE_SNAPSHOT")       # used to make the README screenshots
     if snap:
+        QTimer.singleShot(800, lambda: w.grab().save(f"{snap}-home.png"))
+
         def shoot():
             if w.pulse is None:
                 return QTimer.singleShot(1000, shoot)
-            QApplication.processEvents()
-            w.body.widget().grab().save(f"{snap}-full.png"); w.grab().save(f"{snap}-window.png"); app.quit()
-        QTimer.singleShot(300, w.load); QTimer.singleShot(1500, shoot)
+            QTimer.singleShot(4000, lambda: (w.body.widget().grab().save(f"{snap}-full.png"),
+                                             w.grab().save(f"{snap}-window.png"), app.quit()))
+        QTimer.singleShot(1500, w.load); QTimer.singleShot(2500, shoot)
     sys.exit(app.exec())
 
 

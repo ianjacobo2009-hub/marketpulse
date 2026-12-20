@@ -45,8 +45,8 @@ class Quote:
     group: str
     price: float
     change: float          # last session, fraction
-    change_5d: float
-    change_1m: float
+    change_5d: float       # vs the close one calendar week earlier
+    change_1m: float       # vs the close one calendar month earlier
     vol_20d: float         # annualised realised volatility
     z: float               # today's move in units of its own 60-day daily volatility
     spark: list            # last 30 closes
@@ -92,6 +92,13 @@ def _series(df, t) -> pd.Series:
     return df[t].dropna() if t in df else pd.Series(dtype=float)
 
 
+def _change_since(s: pd.Series, days: int) -> float:
+    """Change from the last close on or before `days` calendar days ago. Stocks and crypto trade on different
+    calendars (crypto trades on weekends), so counting rows would give crypto a shorter window."""
+    past = s.loc[:s.index[-1] - pd.Timedelta(days=days)]
+    return float(s.iloc[-1] / past.iloc[-1] - 1) if len(past) else float("nan")
+
+
 def build_quotes(df: pd.DataFrame) -> list[Quote]:
     out = []
     for t, name, group in ASSETS:
@@ -103,7 +110,7 @@ def build_quotes(df: pd.DataFrame) -> list[Quote]:
         ch = s.iloc[-1] / s.iloc[-2] - 1
         ann = 365 if group == "crypto" else 252
         out.append(Quote(t, name, group, float(s.iloc[-1]), float(ch),
-                         float(s.iloc[-1] / s.iloc[-6] - 1), float(s.iloc[-1] / s.iloc[-22] - 1),
+                         _change_since(s, 7), _change_since(s, 30),
                          float(r.iloc[-20:].std() * np.sqrt(ann)), float(np.log1p(ch) / sd),
                          [float(x) for x in s.iloc[-30:]]))
     return out
@@ -180,7 +187,9 @@ def analyse(df: pd.DataFrame, quotes: list[Quote]) -> Pulse:
                f"Big tech {tech:+.2%} vs S&P 500 {spy_ch:+.2%} ({lead:+.2%}). "
                + ("Growth stocks are leading." if lead > 0.003 else "Growth stocks are lagging." if lead < -0.003 else "In line with the market.")))
     # 6 crypto and equities
-    btc = _series(df, "BTC-USD")
+    # Sample Bitcoin on the stock market's trading days before taking returns, so Monday's Bitcoin return covers
+    # Friday to Monday like the S&P 500's does (Bitcoin also trades on weekends).
+    btc = _series(df, "BTC-USD").reindex(spy.index, method="ffill")
     both = pd.concat([np.log(btc).diff(), r_spy], axis=1, keys=["btc", "spy"]).dropna().iloc[-60:]
     corr = float(both.corr().iloc[0, 1]) if len(both) > 20 else float("nan")
     cry = _avg(quotes, {"crypto"})
@@ -199,9 +208,20 @@ def analyse(df: pd.DataFrame, quotes: list[Quote]) -> Pulse:
     net = "NET BULLISH" if b > br else "NET BEARISH" if br > b else "MIXED"
     stats = {"avg_change": float(ch.mean()), "advance_decline": gain / max(1, lose), "spy_realised_vol": rv,
              "dispersion": d_now, "bullish": b, "bearish": br, "neutral": len(sig) - b - br}
-    last = max(_series(df, q.ticker).index[-1] for q in quotes)
+    # Date the dashboard by the stock market's last close. Crypto trades on weekends, so on a Sunday its last row
+    # is today while every stock price is still Friday's.
+    last = spy.index[-1]
     return Pulse(last.to_pydatetime(), quotes, gain, lose, flat, float(ch.mean()), score, label, parts, vix_now,
                  vix_pct, sig, net, stats)
+
+
+def _thumbnail(t) -> str:
+    """Pick a news image about 600 px wide from Yahoo's list of sizes (the original can be 2,500 px or more)."""
+    res = [r for r in (t or {}).get("resolutions") or [] if r.get("url") and r.get("width")]
+    if not res:
+        return ""
+    big = [r for r in res if r["width"] >= 600]
+    return (min(big, key=lambda r: r["width"]) if big else max(res, key=lambda r: r["width"]))["url"]
 
 
 def fetch_news(limit=8) -> list[dict]:
@@ -220,7 +240,7 @@ def fetch_news(limit=8) -> list[dict]:
                        or c.get("link") or "")
                 when = c.get("pubDate") or c.get("displayTime") or ""
                 items.append({"title": title, "source": prov, "url": url, "summary": (c.get("summary") or "")[:280],
-                              "time": when})
+                              "time": when, "image": _thumbnail(c.get("thumbnail"))})
         except Exception:
             continue
     items.sort(key=lambda x: x["time"], reverse=True)

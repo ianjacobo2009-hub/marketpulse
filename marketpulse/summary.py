@@ -89,13 +89,13 @@ def ai_summary(p: Pulse, lang: str = "en") -> tuple[str, str]:
         client = anthropic.Anthropic(api_key=key)
         r = client.beta.messages.create(
             model=MODEL,
-            max_tokens=2000,
+            max_tokens=16000,     # Opus 5.5 always thinks; a small cap can cut the summary off mid-sentence
             output_config={"effort": "low"},
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
             messages=[{"role": "user", "content": prompt}],
         )
-        if r.stop_reason == "refusal":
+        if r.stop_reason in ("refusal", "max_tokens"):
             return local_summary(p, lang), "local"
         text = "".join(b.text for b in r.content if b.type == "text").strip()
         return (text, "claude") if text else (local_summary(p, lang), "local")
