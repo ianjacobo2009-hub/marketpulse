@@ -17,6 +17,7 @@
   <img alt="License" src="https://img.shields.io/badge/license-MIT-blue">
 </p>
 
+<p align="center"><img src="docs/home.png" width="760" alt="Market Pulse home screen"></p>
 <p align="center"><img src="docs/dashboard.png" width="760" alt="Market Pulse dashboard"></p>
 
 ## Features
@@ -32,12 +33,13 @@
   - crypto (with its 60-day correlation to stocks)
   - trend (50/200-day averages)
 - **Unusual moves are outlined.** A tile gets a colored border when the move is more than two standard deviations from normal.
-- **Top news** from Reuters, the WSJ, CNBC and others through Yahoo Finance. Click a headline to open it.
+- **Top news with photos** from Reuters, the WSJ, CNBC and others through Yahoo Finance. Click a headline to open it.
+- **Daily report by email (new in 2.1):** sign in with Google, tick one box, and the report arrives every weekday around 7:30 a.m. Bogotá time, in English or Spanish.
 - **Summary in English or Spanish:**
   - Without a key, the summary is built from the numbers.
   - With a Claude API key (optional, kept in your system keychain), Claude writes a three-paragraph analysis using only that day's data and headlines.
 - **Presentation mode** (full screen, larger text) for a morning meeting. Copy or export the day as a Markdown report.
-- **No account and no key needed** for prices or news.
+- **No account and no key needed** for prices or news. The account is only for the email.
 
 ## Install
 
@@ -81,16 +83,45 @@ Market Pulse started as a web prototype. This desktop version is a full rewrite 
 
 All counts and signals are now computed from a year of daily data.
 
+## What's new in 2.1
+
+- **New look:** IBM Plex Sans and Mono with Instrument Serif headlines, a photo home screen, news photos, cleaner tiles and signal tags.
+- **Accounts:** Google sign-in through Supabase (PKCE with a local callback, refresh token in the keychain).
+- **Daily email:** a scheduled GitHub Action builds the report and emails everyone who turned it on.
+- **Fixes:**
+  - On weekends the date showed Sunday, because crypto trades every day. It now shows the stock market's last close.
+  - Crypto's "5-day" and "1-month" changes counted calendar rows, so they covered fewer days than stocks'. Both now compare with one calendar week and one month earlier.
+  - The Bitcoin–S&P 500 correlation paired weekend Bitcoin returns with the wrong stock days. Bitcoin is now sampled on stock trading days first.
+  - The English date crashed on Windows (`%-d` isn't supported there).
+  - A Claude summary that finished after you switched language could overwrite the new language.
+  - The Claude request had a 2,000-token cap, too low for a model that always thinks; it could return a cut-off summary.
+  - HTTPS requests failed on python.org builds of Python for macOS; they now use the `certifi` certificate list.
+
+## Daily email setup (maintainers)
+
+1. Run `supabase/migrations/001_subscriptions.sql` in the Supabase SQL editor (table, row-level security, a trigger that fills the email from the signed-in account).
+2. In the repository's **Settings → Secrets and variables → Actions**, add `MARKETPULSE_SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SMTP_USER`, `SMTP_PASSWORD` (a Gmail app password) and, optionally, `ANTHROPIC_API_KEY`.
+3. Test with **Actions → daily email → Run workflow** (dry run on by default).
+
 ## Project layout
 
 ```
 marketpulse/
   engine.py    prices, breadth, sentiment, the seven signals, news
   summary.py   Claude summary (optional key in the system keychain) and the built-in summary
+  report.py    the day's report as Markdown and as an HTML email
+  cloud.py     Google sign-in through Supabase and the daily-email setting
+  daily_email.py  the weekday sender (run by .github/workflows/daily-email.yml)
   app.py       the desktop interface (PySide6), ES/EN
-tests/         engine tests on synthetic data
+assets/        icon, home photo (NYSE floor, Ryan Lawler, public domain), fonts (SIL Open Font License)
+supabase/      database migration
+tests/         engine, report, sign-in and sender tests on synthetic data
 marketpulse.spec  PyInstaller build (Mac .app / Windows .exe)
 ```
+
+## Privacy
+
+See [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Disclaimer
 
