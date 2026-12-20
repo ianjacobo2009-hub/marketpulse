@@ -83,6 +83,12 @@ Market Pulse started as a web prototype. This desktop version is a full rewrite 
 
 All counts and signals are now computed from a year of daily data.
 
+## What's new in 2.2
+
+- **New icon:** a drawn candlestick chart with a gold pulse line on deep teal (`tools/make_icon.py` regenerates it).
+- **Colors:** teal and gold to match the icon, with a dark teal market-mood card.
+- **More room:** the dashboard sits in a centered column, tiles are three per row with larger spacing, and each tile shows less at once.
+
 ## What's new in 2.1
 
 - **New look:** IBM Plex Sans and Mono with Instrument Serif headlines, a photo home screen, news photos, cleaner tiles and signal tags.
