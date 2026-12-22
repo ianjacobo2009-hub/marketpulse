@@ -10,7 +10,7 @@ import os
 from .engine import Pulse
 
 SERVICE, ACCOUNT = "MarketPulse", "anthropic_api_key"
-MODEL = "claude-opus-5-5"
+MODEL = "claude-opus-5-6"
 
 
 def get_key() -> str | None:
@@ -89,7 +89,7 @@ def ai_summary(p: Pulse, lang: str = "en") -> tuple[str, str]:
         client = anthropic.Anthropic(api_key=key)
         r = client.beta.messages.create(
             model=MODEL,
-            max_tokens=16000,     # Opus 5.5 always thinks; a small cap can cut the summary off mid-sentence
+            max_tokens=16000,     # Opus 5.6 always thinks; a small cap can cut the summary off mid-sentence
             output_config={"effort": "low"},
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
