@@ -57,7 +57,7 @@ pip install -r requirements.txt
 python -m marketpulse
 ```
 
-Optional AI summary: open **⚙ Settings** and paste a Claude API key, or set `ANTHROPIC_API_KEY`. The app calls `claude-opus-5-5` at low effort, with automatic fallback if a request is declined. Without a key, everything else works the same.
+Optional AI summary: open **⚙ Settings** and paste a Claude API key, or set `ANTHROPIC_API_KEY`. The app calls `claude-opus-5-6` at low effort, with automatic fallback if a request is declined. Without a key, everything else works the same.
 
 ## How the score and signals work
 
